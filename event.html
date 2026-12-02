@@ -185,7 +185,8 @@
 </footer>
 
 <script>
-  const SCRIPT_URL = "https://script.google.com/macros/s/AKfycbxRdnWSMsIVCi9hx2vqC83zSxaF1jZPU0IhLq5MmxHwk_GgmtNWFJHU4U8nhqYPmm-rEQ/exec";
+  const OHNE_ESSEN = 'Ohne Essen';
+  const SCRIPT_URL ="https://script.google.com/macros/s/AKfycbxRdnWSMsIVCi9hx2vqC83zSxaF1jZPU0IhLq5MmxHwk_GgmtNWFJHU4U8nhqYPmm-rEQ/exec";
 
   let allEvents = [];
   let selectedEvent = null;
@@ -288,8 +289,11 @@
       <input type="text" id="nachname" name="nachname" required autocomplete="family-name">`;
 
     if (ev.essen && ev.essen.length) {
+      // Anmeldung auch ohne Essen möglich: Option «Ohne Essen» immer anbieten (ausser sie ist schon konfiguriert).
+      const essenOpts = ev.essen.slice();
+      if (!essenOpts.some(o => /ohne essen|kein essen/i.test(o))) essenOpts.push(OHNE_ESSEN);
       html += `<label>Essenswahl</label><div id="essenGroup">`;
-      ev.essen.forEach((opt, i) => {
+      essenOpts.forEach((opt, i) => {
         html += `<label class="radio-option${i === 0 ? ' selected' : ''}">
           <input type="radio" name="essen" value="${escapeAttr(opt)}" ${i === 0 ? 'checked' : ''}>
           <span class="opt-text">${escapeHtml(opt)}${i === 0 ? '<span class="badge-standard">Standard</span>' : ''}</span>

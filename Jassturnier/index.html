@@ -258,7 +258,36 @@
     body.rv .fun-cols{display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:0 2.5rem; align-items:start;}
     body.rv .fun-cols .fun-h3b{margin-top:0 !important;}
     body.rv .fun-cols h3{font-family:Arial,Helvetica,sans-serif !important; font-size:1.3rem !important; color:#0b1f3a !important;}
+    /* Kleiner Beamer + schlechtes Licht (Dez. 2026): weniger Spalten, dafür viel grössere, fettere Schrift,
+       dunkle Trennlinien und Zebra-Streifen, damit man die Zeile über die ganze Breite verfolgen kann. */
+    body.rv table.rangliste .rc, body.rv .prev-note{display:none;}
+    body.rv table.rangliste{font-size:1.7rem;}
+    body.rv table.rangliste th{font-size:1rem;}
+    body.rv table.rangliste td{padding:.3rem .55rem; border-bottom:2px solid #3a3f4a; font-weight:700; line-height:1.2;}
+    body.rv table.rangliste tbody tr:nth-child(even):not(.rank1):not(.rank2):not(.rank3):not(.locked-row):not(.pts-only-row) td{background:#e4e8ef;}
+    body.rv .rank-num{font-size:1.1em; width:2.6rem;}
+    body.rv td.tot{white-space:nowrap; text-align:right;}
+    body.rv th.tot{text-align:right;}
+    body.rv td.tot strong{font-weight:900; font-size:1.1em;}
+    body.rv .alias-note{font-size:.62em;}
+    body.rv table.rangliste .fog-up, body.rv table.rangliste .fog-down, body.rv table.rangliste .fog-same{font-size:.75em; font-weight:900; white-space:nowrap;}
+    body.rv table.fog .fog-icon{font-size:1em;}
+    body.rv .rv-switch:not(.hidden){display:flex;}
+    body.rv.rv-alt.rv-phase-p #rv-rank-card{display:none;}
+    body.rv.rv-alt.rv-phase-r #rv-pairings{display:none;}
+    body.rv.rv-alt.rv-phase-p .pairing-grid{grid-template-columns:repeat(auto-fill,minmax(380px,1fr)); gap:1rem;}
+    body.rv.rv-alt.rv-phase-p .pairing{padding:.6rem 1rem;}
+    body.rv.rv-alt.rv-phase-p .pairing-num{font-size:2.2rem;}
+    body.rv.rv-alt.rv-phase-p .pairing-team{font-size:2rem; line-height:1.2;}
+    body.rv.rv-alt.rv-phase-p .pairing-vs{font-size:1.1rem;}
+    body.rv.rv-alt.rv-phase-p .pairing-state{font-size:1.05rem;}
   }
+  .rv-switch{display:none; justify-content:center; align-items:center; gap:.6rem; margin:.7rem 0 0; font-size:1.25rem; font-weight:800; font-family:Arial,Helvetica,sans-serif;}
+  .rv-switch span{padding:.15rem 1rem; border:3px solid #0b1f3a; border-radius:999px; color:#0b1f3a;}
+  .rv-switch span.on{background:#0b1f3a; color:#fff;}
+  .rv-switch span.rv-alt-sec{border:none; padding:0 .3rem; color:#1b2233; font-weight:700;}
+  tr.pts-only-row td{background:#e8eefb;}
+  body.rv tr.pts-only-row td{background:#bcd3ff; color:#000; font-weight:800;}
   @media(max-width:480px){
     header{padding:.9rem 1rem;}
     .header-inner{gap:.8rem;}
@@ -464,8 +493,9 @@
 </main>
 
 <main id="rangliste-view" class="hidden">
+  <div class="rv-switch hidden" id="rv-alt"></div>
   <div class="card hidden" id="rv-pairings"></div>
-  <div class="card">
+  <div class="card" id="rv-rank-card">
     <h2 id="rv-title">Rangliste</h2>
     <p class="desc" id="rv-desc"></p>
     <div id="rv-content"></div>
@@ -760,17 +790,45 @@ function shuffle(arr){
   return a;
 }
 
-function drawRound(playerNames){
-  const shuffled = shuffle(playerNames);
-  const tables = [];
-  let i = 0;
-  while(i + 4 <= shuffled.length){
-    const four = shuffled.slice(i, i+4);
-    tables.push({ team1:[four[0],four[1]], team2:[four[2],four[3]], games: emptyGames(), totalMode: false, totalScore1: null, totalScore2: null, locked: false });
-    i += 4;
+// Partnerschaften (Teamkollegen) aus früheren Runden: niemand soll zweimal denselben Partner bekommen.
+function pairKey(a, b){ return a < b ? a + '\u0001' + b : b + '\u0001' + a; }
+function pastPartners(rounds){
+  const used = new Set();
+  (rounds || []).forEach(r => (r.tables || []).forEach(t => {
+    if(t.team1 && t.team1.length === 2) used.add(pairKey(t.team1[0], t.team1[1]));
+    if(t.team2 && t.team2.length === 2) used.add(pairKey(t.team2[0], t.team2[1]));
+  }));
+  return used;
+}
+function partnerRepeats(round, prevRounds){
+  const used = pastPartners(prevRounds);
+  return round.tables.reduce((n, t) => n + (used.has(pairKey(t.team1[0], t.team1[1])) ? 1 : 0) + (used.has(pairKey(t.team2[0], t.team2[1])) ? 1 : 0), 0);
+}
+const TEAM_SPLITS = [[0,1,2,3],[0,2,1,3],[0,3,1,2]];
+// Zufällige Auslosung; pro Vierertisch wird eine der 3 möglichen Team-Aufteilungen gewählt, die keinen
+// früheren Partner wiederholt. Klappt das für einen Tisch nicht, wird neu gemischt (bis 5000 Versuche).
+function drawRound(playerNames, prevRounds){
+  const used = pastPartners(prevRounds);
+  let best = null, bestBad = Infinity;
+  for(let attempt = 0; attempt < 5000 && bestBad > 0; attempt++){
+    const shuffled = shuffle(playerNames);
+    const tables = [];
+    let bad = 0, i = 0;
+    while(i + 4 <= shuffled.length){
+      const f = shuffled.slice(i, i+4);
+      let pick = null, pickBad = 3;
+      for(const s of shuffle(TEAM_SPLITS)){
+        const b = (used.has(pairKey(f[s[0]], f[s[1]])) ? 1 : 0) + (used.has(pairKey(f[s[2]], f[s[3]])) ? 1 : 0);
+        if(b < pickBad){ pick = s; pickBad = b; }
+        if(b === 0) break;
+      }
+      bad += pickBad;
+      tables.push({ team1:[f[pick[0]],f[pick[1]]], team2:[f[pick[2]],f[pick[3]]], games: emptyGames(), totalMode: false, totalScore1: null, totalScore2: null, locked: false });
+      i += 4;
+    }
+    if(bad < bestBad){ bestBad = bad; best = { tables, pause: shuffled.slice(i), complete: false, pauseAvg: null }; }
   }
-  const rest = shuffled.slice(i);
-  return { tables, pause: rest, complete: false, pauseAvg: null };
+  return best;
 }
 
 let draftPlayersDirty = false, draftPlayersTimer = null;
@@ -868,7 +926,8 @@ function finishRound(roundIdx){
     Object.entries(tablePatch(t)).forEach(([field, value]) => { patch[roundIdx + '/tables/' + tidx + '/' + field] = value; });
   });
   if(roundIdx + 1 < ROUNDS_TOTAL){
-    const nextRound = drawRound(state.current.players.slice());
+    const nextRound = drawRound(state.current.players.slice(), state.current.rounds.slice(0, roundIdx + 1));
+    if(partnerRepeats(nextRound, state.current.rounds.slice(0, roundIdx + 1)) > 0) alert('Hinweis: Bei dieser Spielerzahl liess sich nicht vermeiden, dass jemand denselben Partner wie in einer früheren Runde bekommt.');
     state.current.rounds.push(nextRound);
     patch[roundIdx + 1] = nextRound;
   }
@@ -880,7 +939,7 @@ function finishRound(roundIdx){
 function redrawRound(roundIdx){
   if(!confirm('Diese Runde wirklich neu auslosen? Bereits eingetragene Punkte dieser Runde gehen verloren.')) return;
   makeBackup('Vor Neu-Auslosung Runde ' + (roundIdx + 1));
-  state.current.rounds[roundIdx] = drawRound(state.current.players.slice());
+  state.current.rounds[roundIdx] = drawRound(state.current.players.slice(), state.current.rounds.slice(0, roundIdx));
   unsavedTableKeys.forEach(key => { if(key.startsWith(roundIdx+'-')) unsavedTableKeys.delete(key); });
   set(ref(db, CURRENT_PATH + '/rounds/' + roundIdx), state.current.rounds[roundIdx]);
   render();
@@ -977,19 +1036,27 @@ function rankingTableHtml(list){
     const medal = rank===1?'🥇':rank===2?'🥈':rank===3?'🥉':'';
     rows.push('<tr class="'+cls+'"><td class="rank-num">' + rank + '</td>' +
       '<td>' + (medal?'<span class="medal">'+medal+'</span>':'') + esc(row.name) + '</td>' +
-      '<td>' + (row.rounds[0]==null?'–':row.rounds[0]) + '</td>' +
-      '<td>' + (row.rounds[1]==null?'–':row.rounds[1]) + '</td>' +
-      '<td>' + (row.rounds[2]==null?'–':row.rounds[2]) + '</td>' +
-      '<td><strong>' + row.total + '</strong></td></tr>');
+      '<td class="rc">' + (row.rounds[0]==null?'–':row.rounds[0]) + '</td>' +
+      '<td class="rc">' + (row.rounds[1]==null?'–':row.rounds[1]) + '</td>' +
+      '<td class="rc">' + (row.rounds[2]==null?'–':row.rounds[2]) + '</td>' +
+      '<td class="tot"><strong>' + row.total + '</strong></td></tr>');
   });
-  return rankColsHtml('<tr><th>Rang</th><th>Name</th><th>Runde 1</th><th>Runde 2</th><th>Runde 3</th><th>Total</th></tr>', rows);
+  return rankColsHtml('<tr><th>Rang</th><th>Name</th><th class="rc">Runde 1</th><th class="rc">Runde 2</th><th class="rc">Runde 3</th><th class="tot">Total</th></tr>', rows);
 }
 
 // Siegerehrung: schrittweise Enthüllung. Stufe 0 = nichts, 1 = letzter Platz, 2 = alle Plätze bis vor die Top 5,
 // 3 = Platz 5, 4 = Platz 4, 5 = Platz 3, 6 = Platz 2, 7 = Sieger (mit Konfetti).
 const REVEAL_MAX = 7;
-const REVEAL_LABELS = ['Letzten Platz enthüllen', 'Alle Plätze bis Top 5 enthüllen', 'Platz 5 enthüllen', 'Platz 4 enthüllen', '🥉 Platz 3 enthüllen', '🥈 Platz 2 enthüllen', '🏆 Sieger enthüllen'];
+// Jede Stufe hat zwei Klicks: zuerst erscheinen die Punkte (mit Deckname), dann der echte Name.
+// DB: current.revealPts = Stufe, deren Punkte sichtbar sind; current.reveal = Stufe, deren Namen sichtbar sind.
+const REVEAL_PTS_LABELS = ['🔢 Punkte letzter Platz zeigen', '🔢 Punkte bis Top 5 zeigen', '🔢 Punkte Platz 5 zeigen', '🔢 Punkte Platz 4 zeigen', '🔢 Punkte Platz 3 zeigen', '🔢 Punkte Platz 2 zeigen', '🔢 Punkte Sieger zeigen'];
+const REVEAL_LABELS = ['👤 Namen letzter Platz enthüllen', '👤 Namen bis Top 5 enthüllen', '👤 Namen Platz 5 enthüllen', '👤 Namen Platz 4 enthüllen', '🥉 Namen Platz 3 enthüllen', '🥈 Namen Platz 2 enthüllen', '🏆 Sieger enthüllen'];
 const REVEAL_SHORT = ['Letzter Platz', 'Bis Top 5', 'Platz 5', 'Platz 4', 'Platz 3', 'Platz 2', 'Sieger'];
+function revealStages(t){
+  const clamp = v => Math.max(0, Math.min(REVEAL_MAX, Number(v) || 0));
+  const names = clamp(t.reveal);
+  return { names, pts: Math.max(names, clamp(t.revealPts)) };
+}
 function lastRankOf(list){ return list.length ? rankAt(list, list.length - 1, 'total') : 0; }
 function revealStepOfRank(rank, lastRank){
   if(rank <= 5) return 8 - rank;          // 5→3, 4→4, 3→5, 2→6, 1→7
@@ -1009,7 +1076,10 @@ function revealNeighbour(tourn, stage, dir){
 
 // Schlussrangliste der Live-Seite: Name mit Deckname aus dem Nebel und Positionsveränderung
 // gegenüber dem (bis dahin geheimen) Stand nach Runde 2. Nur bereits enthüllte Plätze sind sichtbar.
-function finalRevealTableHtml(tourn, stage){
+// Pro Stufe zuerst nur Punkte + Deckname (stage < step <= ptsStage), dann auch der echte Name (step <= stage).
+let lastRevealPts = null;
+function finalRevealTableHtml(tourn, stage, ptsStage){
+  if(ptsStage == null) ptsStage = stage;
   const list = rankedList(tourn);
   const prevList = rankedList(tourn, ROUNDS_TOTAL - 1);
   const prevRank = {};
@@ -1020,27 +1090,30 @@ function finalRevealTableHtml(tourn, stage){
   list.forEach((row, idx) => {
     const rank = rankAt(list, idx, 'total');
     const step = revealStepOfRank(rank, last);
-    if(step > stage){
+    if(step > ptsStage){
       rows.push('<tr class="locked-row"><td class="rank-num">' + rank + '</td><td colspan="6">🔒 ' + (rank === 1 ? 'Wer ist der Sieger …?' : 'Wer wird das sein …?') + '</td></tr>');
       return;
     }
-    const animate = lastRevealStage !== null && step > lastRevealStage;
-    const cls = [rank===1?'rank1 winner-row':rank===2?'rank2':rank===3?'rank3':'', animate?'reveal-in':''].join(' ').trim();
+    const named = step <= stage;
+    const animate = named ? (lastRevealStage !== null && step > lastRevealStage) : (lastRevealPts !== null && step > lastRevealPts);
+    const cls = [named ? (rank===1?'rank1 winner-row':rank===2?'rank2':rank===3?'rank3':'') : 'pts-only-row', animate?'reveal-in':''].join(' ').trim();
     const delay = animate ? ' style="animation-delay:' + (step === 2 ? Math.min(list.length - 1 - idx, 25) * 0.07 : 0) + 's"' : '';
     const medal = rank===1?'<span class="trophy">🏆</span>':rank===2?'🥈':rank===3?'🥉':'';
     const icon = MYSTERY_ICONS[hashStr(row.name) % MYSTERY_ICONS.length];
     const moved = prevRank[row.name] - rank;
     const trend = moved > 0 ? '<span class="fog-up">▲ ' + moved + '</span>' : moved < 0 ? '<span class="fog-down">▼ ' + Math.abs(moved) + '</span>' : '<span class="fog-same">＝</span>';
+    const nameCell = named
+      ? (medal?'<span class="medal">'+medal+'</span>':'') + esc(row.name) + '<br><small class="alias-note">' + icon + ' ' + esc(alias[row.name]) + '</small>'
+      : '<span class="fog-icon">' + icon + '</span> ' + esc(alias[row.name]) + '<br><small class="alias-note">🔒 Wer ist es? Name folgt …</small>';
     rows.push('<tr class="'+cls+'"'+delay+'><td class="rank-num">' + rank + '</td>' +
-      '<td>' + (medal?'<span class="medal">'+medal+'</span>':'') + esc(row.name) +
-        '<br><small class="alias-note">' + icon + ' ' + esc(alias[row.name]) + '</small></td>' +
-      '<td>' + (row.rounds[0]==null?'–':row.rounds[0]) + '</td>' +
-      '<td>' + (row.rounds[1]==null?'–':row.rounds[1]) + '</td>' +
-      '<td>' + (row.rounds[2]==null?'–':row.rounds[2]) + '</td>' +
-      '<td><strong>' + row.total + '</strong></td>' +
-      '<td>' + trend + ' <small class="alias-note">(vorher ' + prevRank[row.name] + ')</small></td></tr>');
+      '<td>' + nameCell + '</td>' +
+      '<td class="rc">' + (row.rounds[0]==null?'–':row.rounds[0]) + '</td>' +
+      '<td class="rc">' + (row.rounds[1]==null?'–':row.rounds[1]) + '</td>' +
+      '<td class="rc">' + (row.rounds[2]==null?'–':row.rounds[2]) + '</td>' +
+      '<td class="tot"><strong>' + row.total + '</strong></td>' +
+      '<td>' + trend + ' <small class="alias-note prev-note">(vorher ' + prevRank[row.name] + ')</small></td></tr>');
   });
-  return rankColsHtml('<tr><th>Rang</th><th>Name</th><th>Runde 1</th><th>Runde 2</th><th>Runde 3</th><th>Total</th><th>Seit Runde 2</th></tr>', rows);
+  return rankColsHtml('<tr><th>Rang</th><th>Name</th><th class="rc">Runde 1</th><th class="rc">Runde 2</th><th class="rc">Runde 3</th><th class="tot">Total</th><th>Seit R2</th></tr>', rows);
 }
 
 // Konfetti-Engine: Kanonen aus beiden unteren Ecken, Regen von oben und Feuerwerk-Explosionen.
@@ -1354,10 +1427,10 @@ function renderRevealCard(){
   const t = state.current;
   if(!t.players || t.players.length === 0 || !allRoundsDone(t)){ card.classList.add('hidden'); return; }
   card.classList.remove('hidden');
-  const stage = Math.max(0, Math.min(REVEAL_MAX, Number(t.reveal) || 0));
+  const { names: stage, pts } = revealStages(t);
   const next = document.getElementById('reveal-next-btn');
   const back = document.getElementById('reveal-back-btn');
-  document.getElementById('reveal-desc').textContent = 'Alle 3 Runden sind abgeschlossen. Die Live-Rangliste bleibt verdeckt, bis du hier Schritt für Schritt enthüllst (Beamer: «Live-Rangliste öffnen»).';
+  document.getElementById('reveal-desc').textContent = 'Alle 3 Runden sind abgeschlossen. Die Live-Rangliste bleibt verdeckt, bis du hier Schritt für Schritt enthüllst (Beamer: «Live-Rangliste öffnen»). Pro Platz zwei Klicks: zuerst erscheinen die Punkte mit dem Decknamen, dann der Name.';
   const list = rankedList(t), last = lastRankOf(list);
   const avail = new Set(list.map((r, idx) => revealStepOfRank(rankAt(list, idx, 'total'), last)));
   document.getElementById('reveal-steps').innerHTML = REVEAL_SHORT.map((lbl, i) => {
@@ -1368,26 +1441,31 @@ function renderRevealCard(){
   }).join('');
   document.querySelectorAll('[data-reveal-step]').forEach(b => { b.onclick = () => {
     const n = Number(b.dataset.revealStep);
-    if(n > revealNeighbour(t, stage, 1) && !confirm('Schritte überspringen und direkt bis «' + REVEAL_SHORT[n - 1] + '» enthüllen?')) return;
-    setRevealStage(n);
+    if(n > revealNeighbour(t, stage, 1) && !confirm('Schritte überspringen und direkt bis «' + REVEAL_SHORT[n - 1] + '» (Punkte und Namen) enthüllen?')) return;
+    setRevealStage(n, n);
   }; });
+  const nameStep = pts > stage;  // Punkte stehen schon, Name fehlt noch
   if(stage < REVEAL_MAX){
     next.classList.remove('hidden');
-    next.textContent = REVEAL_LABELS[revealNeighbour(t, stage, 1) - 1];
+    next.textContent = nameStep ? REVEAL_LABELS[pts - 1] : REVEAL_PTS_LABELS[revealNeighbour(t, stage, 1) - 1];
   } else {
     next.classList.add('hidden');
   }
-  back.disabled = stage === 0;
-  document.getElementById('reveal-status').textContent = stage === 0
+  back.disabled = pts === 0;
+  document.getElementById('reveal-status').textContent = pts === 0
     ? 'Aktuell: nichts enthüllt (Live-Seite zeigt die Decknamen-Rangliste mit Auf- und Absteigern).'
-    : stage === REVEAL_MAX ? 'Aktuell: alles enthüllt, der Sieger ist sichtbar.' : 'Aktuell enthüllt bis: ' + REVEAL_SHORT[stage - 1] + '.';
-  next.onclick = () => setRevealStage(revealNeighbour(t, stage, 1));
-  back.onclick = () => setRevealStage(revealNeighbour(t, stage, -1));
+    : stage === REVEAL_MAX ? 'Aktuell: alles enthüllt, der Sieger ist sichtbar.'
+    : nameStep ? 'Aktuell: Punkte von «' + REVEAL_SHORT[pts - 1] + '» sichtbar, Name noch verdeckt.' + (stage ? ' Namen enthüllt bis: ' + REVEAL_SHORT[stage - 1] + '.' : '')
+    : 'Aktuell enthüllt bis: ' + REVEAL_SHORT[stage - 1] + '.';
+  next.onclick = () => nameStep ? setRevealStage(pts, pts) : setRevealStage(stage, revealNeighbour(t, stage, 1));
+  back.onclick = () => nameStep ? setRevealStage(stage, stage) : setRevealStage(revealNeighbour(t, stage, -1), stage);
 }
-function setRevealStage(n){
-  n = Math.max(0, Math.min(REVEAL_MAX, n));
-  state.current.reveal = n;
-  set(ref(db, 'jassturnier/state/current/reveal'), n);
+function setRevealStage(names, pts){
+  names = Math.max(0, Math.min(REVEAL_MAX, names));
+  pts = Math.max(names, Math.min(REVEAL_MAX, pts));
+  state.current.reveal = names;
+  state.current.revealPts = pts;
+  update(ref(db, CURRENT_PATH), { reveal: names, revealPts: pts });
   renderRevealCard();
 }
 
@@ -2170,23 +2248,26 @@ function renderRanglisteView(){
     titleEl.textContent = 'Rangliste';
     descEl.textContent = '';
     contentEl.innerHTML = '<p class="status-msg">Noch kein Turnier gestartet. Diese Seite aktualisiert sich automatisch, sobald es losgeht.</p>';
+    updateRvAlternation(false);
+    fitRv();
     return;
   }
 
   const completedCount = tourn.rounds.filter(r=>r.complete).length;
   const allDone = tourn.rounds.length === ROUNDS_TOTAL && completedCount === ROUNDS_TOTAL;
-  const stage = Math.max(0, Math.min(REVEAL_MAX, Number(tourn.reveal) || 0));
+  const { names: stage, pts: ptsStage } = revealStages(tourn);
   // Spannungsphase: nach Runde 1 werden Namen gezeigt, nach Runde 2 nur noch Decknamen ohne Punkte.
   // Nach Runde 3 bleibt alles verdeckt, bis die Turnierleitung die Siegerehrung Schritt für Schritt freigibt.
   const anonymized = !allDone && completedCount === ROUNDS_TOTAL - 1;
-  const drumroll = allDone && stage === 0;
+  const drumroll = allDone && ptsStage === 0;
 
   let title, desc;
   if(allDone){
-    title = stage === 0 ? 'Rangliste nach Runde 3' : (stage === REVEAL_MAX ? 'Schlussrangliste' : 'Die Rangliste wird enthüllt …');
-    desc = stage === 0
+    title = ptsStage === 0 ? 'Rangliste nach Runde 3' : (stage === REVEAL_MAX ? 'Schlussrangliste' : 'Die Rangliste wird enthüllt …');
+    desc = ptsStage === 0
       ? 'Alle Runden sind gespielt. Hier siehst du die Decknamen und wer sich seit Runde 2 verbessert oder verschlechtert hat. Namen und Punkte enthüllt die Turnierleitung gleich.'
-      : 'Total aus 3 Runden. Unter jedem Namen steht der Deckname aus dem Nebel, rechts die Veränderung seit Runde 2. Bei Punktegleichstand gleicher Rang.';
+      : stage === REVEAL_MAX ? 'Total aus 3 Runden. Unter jedem Namen der Deckname aus dem Nebel, rechts die Veränderung seit Runde 2.'
+      : 'Zuerst erscheinen die Punkte mit dem Decknamen – wer dahintersteckt, kommt mit dem nächsten Klick.';
   } else if(anonymized){
     title = 'Der grosse Nebel';
     desc = 'Zur Spannung sind die Namen versteckt und die Punkte geheim. Wer sich hinter welchem Deckname verbirgt, siehst du erst in der Schlussrangliste.';
@@ -2206,7 +2287,7 @@ function renderRanglisteView(){
     contentEl.innerHTML = anonRankingTableHtml(tourn);
     startFogTicker();
   } else if(allDone){
-    contentEl.innerHTML = finalRevealTableHtml(tourn, stage) + (stage === REVEAL_MAX ? funStatsHtml(tourn) : '');
+    contentEl.innerHTML = finalRevealTableHtml(tourn, stage, ptsStage) + (stage === REVEAL_MAX ? funStatsHtml(tourn) : '');
   } else {
     contentEl.innerHTML = rankingTableHtml(rankedList(tourn));
   }
@@ -2218,7 +2299,43 @@ function renderRanglisteView(){
     else if(stage === 5) confettiBurst(['#e3a868', '#ffffff', '#0b1f3a', '#b8732e'], 70);
   }
   lastRevealStage = allDone ? stage : 0;
+  lastRevealPts = allDone ? ptsStage : 0;
+  const openRound = tourn.rounds.findIndex(r => !r.complete);
+  updateRvAlternation(openRound >= 0 && completedCount > 0, openRound);
   fitRv();
+}
+
+// Beamer: Laufen Paarungen UND Rangliste, wechseln sie sich automatisch ab (je RV_ALT_SECONDS),
+// statt beide verkleinert untereinander zu stehen. Neue Runde = zuerst die Paarungen.
+// Auf Handys (< 1000 px) wird normal gescrollt und beides untereinander gezeigt.
+const RV_ALT_SECONDS = 20;
+let rvAltTimer = null, rvAltPhase = 'p', rvAltLeft = RV_ALT_SECONDS, rvAltRound = null;
+function updateRvAlternation(active, roundIdx){
+  const body = document.body, bar = document.getElementById('rv-alt');
+  if(!active){
+    if(rvAltTimer){ clearInterval(rvAltTimer); rvAltTimer = null; }
+    body.classList.remove('rv-alt', 'rv-phase-p', 'rv-phase-r');
+    bar.classList.add('hidden');
+    rvAltRound = null;
+    return;
+  }
+  if(roundIdx !== rvAltRound){ rvAltRound = roundIdx; rvAltPhase = 'p'; rvAltLeft = RV_ALT_SECONDS; }
+  body.classList.add('rv-alt');
+  bar.classList.remove('hidden');
+  const paint = () => {
+    body.classList.toggle('rv-phase-p', rvAltPhase === 'p');
+    body.classList.toggle('rv-phase-r', rvAltPhase === 'r');
+    bar.innerHTML = '<span class="' + (rvAltPhase === 'p' ? 'on' : '') + '">Paarungen</span>' +
+      '<span class="' + (rvAltPhase === 'r' ? 'on' : '') + '">Rangliste</span>' +
+      '<span class="rv-alt-sec">wechselt in ' + rvAltLeft + ' s</span>';
+  };
+  paint();
+  if(rvAltTimer) return;
+  rvAltTimer = setInterval(() => {
+    rvAltLeft--;
+    if(rvAltLeft <= 0){ rvAltPhase = rvAltPhase === 'p' ? 'r' : 'p'; rvAltLeft = RV_ALT_SECONDS; paint(); fitRv(); }
+    else paint();
+  }, 1000);
 }
 
 // Beamer/grosser Bildschirm: Kopf + Live-Seite so verkleinern, dass alles ohne Scrollen sichtbar ist.
