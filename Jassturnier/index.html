@@ -828,6 +828,7 @@ function drawRound(playerNames, prevRounds){
     }
     if(bad < bestBad){ bestBad = bad; best = { tables, pause: shuffled.slice(i), complete: false, pauseAvg: null }; }
   }
+  best.drawnAt = Date.now(); // Beamer: die ersten Minuten nur Paarungen
   return best;
 }
 
@@ -2301,16 +2302,17 @@ function renderRanglisteView(){
   lastRevealStage = allDone ? stage : 0;
   lastRevealPts = allDone ? ptsStage : 0;
   const openRound = tourn.rounds.findIndex(r => !r.complete);
-  updateRvAlternation(openRound >= 0 && completedCount > 0, openRound);
+  updateRvAlternation(openRound >= 0 && completedCount > 0, openRound, openRound >= 0 ? tourn.rounds[openRound].drawnAt : null);
   fitRv();
 }
 
 // Beamer: Laufen Paarungen UND Rangliste, wechseln sie sich automatisch ab (je RV_ALT_SECONDS),
-// statt beide verkleinert untereinander zu stehen. Neue Runde = zuerst die Paarungen.
+// statt beide verkleinert untereinander zu stehen. Nach der Auslosung einer Runde zuerst
+// RV_PAIRINGS_FIRST_MIN Minuten nur die Paarungen (Spieler müssen ihren Tisch finden), danach Wechsel.
 // Auf Handys (< 1000 px) wird normal gescrollt und beides untereinander gezeigt.
-const RV_ALT_SECONDS = 20;
-let rvAltTimer = null, rvAltPhase = 'p', rvAltLeft = RV_ALT_SECONDS, rvAltRound = null;
-function updateRvAlternation(active, roundIdx){
+const RV_ALT_SECONDS = 20, RV_PAIRINGS_FIRST_MIN = 5;
+let rvAltTimer = null, rvAltPhase = 'p', rvAltLeft = RV_ALT_SECONDS, rvAltRound = null, rvPairOnlyUntil = 0, rvPairOnly = false;
+function updateRvAlternation(active, roundIdx, drawnAt){
   const body = document.body, bar = document.getElementById('rv-alt');
   if(!active){
     if(rvAltTimer){ clearInterval(rvAltTimer); rvAltTimer = null; }
@@ -2319,22 +2321,39 @@ function updateRvAlternation(active, roundIdx){
     rvAltRound = null;
     return;
   }
-  if(roundIdx !== rvAltRound){ rvAltRound = roundIdx; rvAltPhase = 'p'; rvAltLeft = RV_ALT_SECONDS; }
+  if(roundIdx !== rvAltRound){
+    rvAltRound = roundIdx; rvAltPhase = 'p'; rvAltLeft = RV_ALT_SECONDS;
+    // Auslosezeit aus der DB; fehlt sie (oder liegt wegen Uhrabweichung in der Zukunft), ab jetzt zählen.
+    const now = Date.now();
+    const base = (typeof drawnAt === 'number' && drawnAt <= now) ? drawnAt : now;
+    rvPairOnlyUntil = base + RV_PAIRINGS_FIRST_MIN * 60000;
+  }
   body.classList.add('rv-alt');
   bar.classList.remove('hidden');
   const paint = () => {
+    const left = rvPairOnlyUntil - Date.now();
+    if(left > 0){
+      rvPairOnly = true; rvAltPhase = 'p';
+    } else if(rvPairOnly){
+      rvPairOnly = false; rvAltPhase = 'r'; rvAltLeft = RV_ALT_SECONDS; // 5 Min. vorbei: jetzt die Rangliste
+      setTimeout(fitRv, 0);
+    }
     body.classList.toggle('rv-phase-p', rvAltPhase === 'p');
     body.classList.toggle('rv-phase-r', rvAltPhase === 'r');
+    const sec = Math.ceil(left / 1000);
+    const info = left > 0 ? 'Rangliste ab in ' + Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0') : 'wechselt in ' + rvAltLeft + ' s';
     bar.innerHTML = '<span class="' + (rvAltPhase === 'p' ? 'on' : '') + '">Paarungen</span>' +
       '<span class="' + (rvAltPhase === 'r' ? 'on' : '') + '">Rangliste</span>' +
-      '<span class="rv-alt-sec">wechselt in ' + rvAltLeft + ' s</span>';
+      '<span class="rv-alt-sec">' + info + '</span>';
   };
   paint();
   if(rvAltTimer) return;
   rvAltTimer = setInterval(() => {
-    rvAltLeft--;
-    if(rvAltLeft <= 0){ rvAltPhase = rvAltPhase === 'p' ? 'r' : 'p'; rvAltLeft = RV_ALT_SECONDS; paint(); fitRv(); }
-    else paint();
+    if(rvPairOnlyUntil - Date.now() <= 0 && !rvPairOnly){
+      rvAltLeft--;
+      if(rvAltLeft <= 0){ rvAltPhase = rvAltPhase === 'p' ? 'r' : 'p'; rvAltLeft = RV_ALT_SECONDS; paint(); fitRv(); return; }
+    }
+    paint();
   }, 1000);
 }
 
